@@ -1,0 +1,124 @@
+<section id="cheatsheet">
+<h2><span class="num">Cheat sheet</span>Cheat sheet</h2>
+<p class="sub">Everything on two pages. Print it.</p>
+
+<div class="cs-grid">
+<div class="cs-card"><h4>Launch &amp; CLI flags</h4><table>
+<tr><td><code>claude</code></td><td>interactive session</td></tr>
+<tr><td><code>claude "task"</code></td><td>start with a prompt</td></tr>
+<tr><td><code>claude -p "task"</code></td><td>headless, print &amp; exit</td></tr>
+<tr><td><code>claude -c</code></td><td>continue last session</td></tr>
+<tr><td><code>claude -r</code></td><td>pick a session to resume</td></tr>
+<tr><td><code>--model opus|sonnet|haiku</code></td><td>choose model</td></tr>
+<tr><td><code>--permission-mode plan</code></td><td>start in plan mode</td></tr>
+<tr><td><code>--allowedTools "Bash(npm:*)"</code></td><td>pre-approve tools</td></tr>
+<tr><td><code>--output-format json</code></td><td>machine-readable</td></tr>
+<tr><td><code>--max-turns 10</code></td><td>cap loop length</td></tr>
+<tr><td><code>--add-dir ../lib</code></td><td>extra working dir</td></tr>
+<tr><td><code>claude update</code> · <code>doctor</code></td><td>update / diagnose</td></tr>
+</table></div>
+
+<div class="cs-card"><h4>Keys &amp; input</h4><table>
+<tr><td><strong>Esc</strong></td><td>interrupt</td></tr>
+<tr><td><strong>Esc Esc</strong></td><td>rewind / checkpoints</td></tr>
+<tr><td><strong>Shift+Tab</strong></td><td>cycle modes (edits / plan)</td></tr>
+<tr><td><strong>Ctrl+C ×2</strong></td><td>exit</td></tr>
+<tr><td><strong>↑</strong></td><td>prompt history</td></tr>
+<tr><td><code>@file</code></td><td>add file to context</td></tr>
+<tr><td><code>!cmd</code></td><td>run shell yourself</td></tr>
+<tr><td><code>/</code></td><td>command menu</td></tr>
+<tr><td>Paste image</td><td>screenshots, mockups</td></tr>
+<tr><td>"think hard" / "ultrathink"</td><td>deeper reasoning</td></tr>
+<tr><td><code>\</code> + Enter</td><td>newline in prompt</td></tr>
+</table></div>
+
+<div class="cs-card"><h4>Slash commands</h4><table>
+<tr><td><code>/init</code></td><td>create CLAUDE.md</td></tr>
+<tr><td><code>/clear</code></td><td>new conversation</td></tr>
+<tr><td><code>/compact [focus]</code></td><td>summarise history</td></tr>
+<tr><td><code>/context</code></td><td>window usage</td></tr>
+<tr><td><code>/cost</code> · <code>/usage</code></td><td>spend / limits</td></tr>
+<tr><td><code>/model</code></td><td>switch model</td></tr>
+<tr><td><code>/rewind</code> · <code>/resume</code></td><td>undo / old sessions</td></tr>
+<tr><td><code>/memory</code></td><td>edit CLAUDE.md</td></tr>
+<tr><td><code>/permissions</code></td><td>rules</td></tr>
+<tr><td><code>/agents</code> · <code>/hooks</code> · <code>/mcp</code></td><td>manage extensions</td></tr>
+<tr><td><code>/plugin</code></td><td>marketplaces</td></tr>
+<tr><td><code>/review</code> · <code>/security-review</code></td><td>review code</td></tr>
+<tr><td><code>/install-github-app</code></td><td>CI setup</td></tr>
+<tr><td><code>/config</code> · <code>/status</code></td><td>settings, account</td></tr>
+</table></div>
+
+<div class="cs-card"><h4>Files &amp; locations</h4><table>
+<tr><td><code>CLAUDE.md</code></td><td>project memory (commit)</td></tr>
+<tr><td><code>~/.claude/CLAUDE.md</code></td><td>personal memory</td></tr>
+<tr><td><code>.claude/settings.json</code></td><td>team settings</td></tr>
+<tr><td><code>.claude/settings.local.json</code></td><td>personal, git-ignored</td></tr>
+<tr><td><code>~/.claude/settings.json</code></td><td>user global</td></tr>
+<tr><td><code>.claude/commands/*.md</code></td><td>slash commands</td></tr>
+<tr><td><code>.claude/agents/*.md</code></td><td>subagents</td></tr>
+<tr><td><code>.claude/skills/*/SKILL.md</code></td><td>skills</td></tr>
+<tr><td><code>.mcp.json</code></td><td>project MCP servers</td></tr>
+<tr><td><code>@path</code> in CLAUDE.md</td><td>import another file</td></tr>
+</table></div>
+
+<div class="cs-card"><h4>Permission rules</h4><table>
+<tr><td><code>Bash(npm test)</code></td><td>exact command</td></tr>
+<tr><td><code>Bash(npm run test:*)</code></td><td>prefix match</td></tr>
+<tr><td><code>Edit(src/**)</code></td><td>path glob</td></tr>
+<tr><td><code>Read(./.env)</code></td><td>(deny) secrets</td></tr>
+<tr><td><code>WebFetch(domain:x.com)</code></td><td>per domain</td></tr>
+<tr><td><code>mcp__github__*</code></td><td>all tools of a server</td></tr>
+<tr><td>Precedence</td><td>deny &gt; ask &gt; allow</td></tr>
+<tr><td>Modes</td><td>default · acceptEdits · plan · bypassPermissions</td></tr>
+</table></div>
+
+<div class="cs-card"><h4>Hooks</h4><table>
+<tr><td><code>PreToolUse</code></td><td>before a tool; can block</td></tr>
+<tr><td><code>PostToolUse</code></td><td>after; format, lint, log</td></tr>
+<tr><td><code>UserPromptSubmit</code></td><td>inject context, validate</td></tr>
+<tr><td><code>Stop</code> · <code>SubagentStop</code></td><td>turn ended</td></tr>
+<tr><td><code>Notification</code></td><td>needs your input</td></tr>
+<tr><td><code>SessionStart/End</code></td><td>setup, cleanup</td></tr>
+<tr><td><code>PreCompact</code></td><td>before compaction</td></tr>
+<tr><td>Exit 0 / 2</td><td>OK / block (stderr → Claude)</td></tr>
+<tr><td><code>matcher</code></td><td>tool-name regex, e.g. <code>Edit|Write</code></td></tr>
+</table></div>
+
+<div class="cs-card"><h4>MCP</h4><table>
+<tr><td><code>claude mcp add name -- cmd args</code></td><td>stdio server</td></tr>
+<tr><td><code>claude mcp add --transport http name URL</code></td><td>remote server</td></tr>
+<tr><td><code>--scope local|project|user</code></td><td>where saved</td></tr>
+<tr><td><code>claude mcp list</code> · <code>remove</code></td><td>manage</td></tr>
+<tr><td><code>/mcp</code></td><td>status, OAuth login</td></tr>
+</table></div>
+
+<div class="cs-card"><h4>Golden rules</h4><table>
+<tr><td>1</td><td>Explore → Plan → Code → Verify → Commit</td></tr>
+<tr><td>2</td><td>Give it a way to verify (tests, screenshots)</td></tr>
+<tr><td>3</td><td>/clear between unrelated tasks</td></tr>
+<tr><td>4</td><td>Specific prompts: context, goal, constraints</td></tr>
+<tr><td>5</td><td>Short, precise CLAUDE.md; iterate on it</td></tr>
+<tr><td>6</td><td>Hooks for musts, CLAUDE.md for shoulds</td></tr>
+<tr><td>7</td><td>Subagents for noisy or independent work</td></tr>
+<tr><td>8</td><td>Review diffs; commit small; never bypass on your laptop</td></tr>
+</table></div>
+</div>
+
+<div class="cs-grid">
+<div class="cs-card"><h4>Subagent file</h4><table>
+<tr><td><code>name:</code></td><td>kebab-case id</td></tr>
+<tr><td><code>description:</code></td><td>WHEN to use it (drives auto-delegation)</td></tr>
+<tr><td><code>tools:</code></td><td>Read, Grep, Bash… (omit = inherit all)</td></tr>
+<tr><td><code>model:</code></td><td>opus · sonnet · haiku · inherit</td></tr>
+<tr><td>body</td><td>its system prompt</td></tr>
+</table></div>
+<div class="cs-card"><h4>Agent SDK (Python)</h4><table>
+<tr><td><code>pip install claude-agent-sdk</code></td><td>install</td></tr>
+<tr><td><code>query(prompt, options)</code></td><td>one-shot async stream</td></tr>
+<tr><td><code>ClaudeSDKClient</code></td><td>multi-turn sessions</td></tr>
+<tr><td><code>ClaudeAgentOptions(...)</code></td><td>tools, mode, cwd, prompt</td></tr>
+<tr><td><code>@tool</code> + <code>create_sdk_mcp_server</code></td><td>custom in-process tools</td></tr>
+</table></div>
+</div>
+</section>

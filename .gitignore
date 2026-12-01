@@ -1,0 +1,12 @@
+﻿# Dependencies
+node_modules/
+venv/
+.venv/
+
+# Secrets
+.env
+
+# Caches and backups
+__pycache__/
+.ipynb_checkpoints/
+*.bak

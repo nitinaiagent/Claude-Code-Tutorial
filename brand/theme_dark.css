@@ -1,0 +1,29 @@
+:root{
+  --ink:#F4EEEB; --body:#D9D1CD; --muted:#A89D98; --faint:#7C716C;
+  --line:#2E2724; --tint:#1C1716; --dark:#0C0908;
+}
+html,body{background:#141010}
+code{background:#241C2E;color:#CDB8FF}
+.code{border:1px solid #2A2220}
+.code .bar{background:#1A1413;border-bottom-color:#2A2220}
+.code.out{background:#101712;border-color:#1F3326}
+.code.out .bar{background:#132016;border-bottom-color:#1F3326}
+.code.out .fname{color:#8FB39A}
+.code.out pre{color:#BFD3C4}
+.tbl th{background:#1C1716;border-bottom-color:#5A4F4A}
+.tag.fr{color:#FFB070;border-color:#5C3A1C;background:#2A1A0E}
+.tag.op{color:#86BEFF;border-color:#24406A;background:#101D30}
+.tag.neutral{color:var(--muted);border-color:var(--line);background:var(--tint)}
+.note{background:#1E1830}
+.note .k{color:#B39BFF}
+.note.warn{background:#2A1520} .note.warn .k{color:#FF7FAE}
+.note.prod{background:#2A1C10} .note.prod .k{color:#FFA25A}
+.arch{background:#1A1514}
+.arch .box{background:#211B19;border-color:#342B28}
+.arch .iface{background:#1E1830;border-color:#4A3A80} .arch .iface .t{color:#B39BFF}
+.arch .fr{border-color:#5C3A1C} .arch .fr .t{color:#FFB070}
+.arch .op{border-color:#24406A} .arch .op .t{color:#86BEFF}
+.pair .side{background:#1A1514}
+.ex .item{background:#1A1514}
+.step,.cs-card{background:#1A1514}
+.fig img.inv{filter:invert(0.92) hue-rotate(180deg)}

@@ -1,0 +1,785 @@
+<section id="what">
+<h2><span class="num">Section 01</span>What Claude Code is</h2>
+<p class="sub">An AI agent that lives in your terminal (and IDE, desktop and browser), reads your codebase, runs commands and edits files, with you in control.</p>
+
+<p><strong>Claude Code</strong> is Anthropic's agentic coding tool. A chat assistant gives you text that <em>you</em> copy into your editor. Claude Code is different: it runs a loop on your machine where the model <strong>looks around your project, decides what to do, uses tools to do it, checks the result, and repeats</strong> until the task is done. It can read files, search code, edit, run tests, use git, call external services through MCP, and even spawn helper agents.</p>
+
+<div class="pair">
+<div class="side fr"><h4>Chat assistant</h4><ul>
+<li>You paste code in, it answers</li><li>No access to your files or shell</li><li>You run and verify everything</li><li>One reply per message</li></ul></div>
+<div class="side op"><h4>Claude Code (agent)</h4><ul>
+<li>Explores your repo by itself</li><li>Edits files, runs tests, uses git</li><li>Verifies its own work and retries</li><li>Many tool steps per message</li></ul></div>
+</div>
+
+<div class="note tip"><span class="k">Mental model</span><p>Think of Claude Code as a <strong>very fast junior-to-senior engineer pairing with you</strong>: brilliant at reading and writing code, but it only knows what is in its context window, and it should show you a plan before big changes.</p></div>
+
+<div class="fig"><img src="../images/01_architecture.png"><div class="cap">Figure 1 · Surfaces → harness on your machine → model. The model proposes; the harness executes.</div></div>
+
+<h3>Where you can run it</h3>
+<div class="tbl"><table><thead><tr><th>Surface</th><th>Best for</th><th>How to start</th></tr></thead><tbody>
+<tr><td>Terminal CLI</td><td>Full power, scripting, every feature</td><td><code>claude</code> in a project folder</td></tr>
+<tr><td>VS Code / JetBrains</td><td>Inline diffs, selection context</td><td>Install the Claude Code extension / plugin</td></tr>
+<tr><td>Desktop app (Code tab)</td><td>Visual sessions, parallel worktrees, previews</td><td>Claude desktop app → Code</td></tr>
+<tr><td>Web &amp; mobile</td><td>Kick off tasks in a cloud sandbox from anywhere</td><td>claude.ai/code</td></tr>
+<tr><td>GitHub Actions / CI</td><td>PR reviews, issue-to-PR automation</td><td><code>/install-github-app</code></td></tr>
+<tr><td>Agent SDK</td><td>Building your own agents on the same engine</td><td><code>pip install claude-agent-sdk</code></td></tr>
+</tbody></table></div>
+
+
+</section>
+
+<section id="hood">
+<h2><span class="num">Section 02</span>Under the hood</h2>
+<p class="sub">The agentic loop, the tools, and the context window: the three ideas that explain almost every behaviour you will see.</p>
+
+<h3>1 · The agentic loop</h3>
+<p>Every message you send starts a loop. Claude Code assembles the context (system prompt, tool definitions, your CLAUDE.md files, conversation so far) and calls the model. If the model's reply contains <code>tool_use</code> blocks, the harness checks permissions, runs the tools, appends the results, and calls the model again. When the model answers without asking for a tool, the turn ends.</p>
+<div class="fig"><img src="../images/02_agent_loop.png"><div class="cap">Figure 2 · One user turn = many model calls. The loop ends when no tool is requested.</div></div>
+
+<p>Here is the loop as simplified Python. This is the real shape of the algorithm (the companion notebook runs a working simulation of it without any API key):</p>
+<div class="code"><div class="bar"><span class="fname">agent_loop_simplified.py</span></div><pre><code class="language-python">def run_turn(user_msg, history, tools, model):
+    history.append({"role": "user", "content": user_msg})
+    while True:
+        reply = model.create(system=SYSTEM_PROMPT + claude_md(),
+                             tools=[t.schema for t in tools],
+                             messages=history)            # whole context re-sent
+        history.append({"role": "assistant", "content": reply.content})
+        calls = [b for b in reply.content if b.type == "tool_use"]
+        if not calls:                                     # no tool asked -> done
+            return reply.text
+        results = []
+        for call in calls:                                # can be several in parallel
+            if not permission_ok(call):                   # hooks + rules + mode
+                results.append(denied(call)); continue
+            out = TOOLS[call.name].run(**call.input)      # runs on YOUR machine
+            results.append({"type": "tool_result", "tool_use_id": call.id,
+                            "content": out})
+        history.append({"role": "user", "content": results})
+        if context_tokens(history) &gt; LIMIT * 0.9:
+            history = compact(history)                    # summarise old turns</code></pre></div>
+
+<h3>2 · The built-in tools</h3>
+<div class="tbl"><table><thead><tr><th>Tool</th><th>What it does</th><th>Asks permission?</th></tr></thead><tbody>
+<tr><td><code>Read</code> · <code>Glob</code> · <code>Grep</code></td><td>Read files, find files by pattern, search content (ripgrep)</td><td>No (read-only)</td></tr>
+<tr><td><code>Edit</code> · <code>Write</code> · <code>NotebookEdit</code></td><td>Exact string replacement, create/overwrite files, edit notebook cells</td><td>Yes, unless accept-edits mode</td></tr>
+<tr><td><code>Bash</code></td><td>Run shell commands (tests, builds, git…)</td><td>Yes, unless allowed by a rule</td></tr>
+<tr><td><code>WebFetch</code> · <code>WebSearch</code></td><td>Read a URL, search the web</td><td>Yes (per domain)</td></tr>
+<tr><td><code>Task</code> / Agent</td><td>Launch a subagent with its own context</td><td>No</td></tr>
+<tr><td>Todo / plan tools</td><td>Track multi-step work, present plans</td><td>No</td></tr>
+<tr><td><code>mcp__server__tool</code></td><td>Any tool exposed by a connected MCP server</td><td>Yes, unless allowed</td></tr>
+</tbody></table></div>
+
+<h3>3 · The context window</h3>
+<p>The model has no memory between calls. <strong>Everything it knows about your project is whatever sits in the context window right now.</strong> That window is finite (hundreds of thousands of tokens on current models), and every file read and command output consumes part of it.</p>
+<div class="fig"><img src="../images/03_context_window.png"><div class="cap">Figure 3 · Tool results usually dominate. Use /context to see your real breakdown.</div></div>
+
+<div class="note warn"><span class="k">Why sessions "get dumber"</span><p>As the window fills with old file dumps and logs, answer quality drops and cost rises. The fix is hygiene: <code>/clear</code> between unrelated tasks, <code>/compact</code> with a focus hint, and subagents for noisy searches.</p></div>
+
+<h3>4 · Prompt caching and cost</h3>
+<p>Because the full context is re-sent on every loop iteration, Claude Code relies heavily on <strong>prompt caching</strong>: the unchanged prefix (system prompt, tools, CLAUDE.md, early history) is read from cache at a fraction of the price. This is why stable CLAUDE.md files and not shuffling context mid-session are cheaper. Check spend and limits with <code>/cost</code> or <code>/usage</code>.</p>
+
+<h3>5 · Checkpoints</h3>
+<p>Claude Code snapshots files before it edits them. Press <strong>Esc twice</strong> (or run <code>/rewind</code>) to go back to an earlier point in the conversation and optionally restore the code. Checkpoints cover Claude's own file edits, not side effects of shell commands (a dropped database stays dropped), so git is still your real safety net.</p>
+</section>
+
+<section id="setup">
+<h2><span class="num">Section 03</span>Install and first session <span class="lvlbadge lb1">Beginner</span></h2>
+<p class="sub">From zero to your first agent-made change in about ten minutes.</p>
+
+<h3>Install</h3>
+<div class="code"><div class="bar"><span class="fname">macOS / Linux / WSL</span></div><pre><code class="language-bash">curl -fsSL https://claude.ai/install.sh | bash</code></pre></div>
+<div class="code"><div class="bar"><span class="fname">Windows PowerShell</span></div><pre><code class="language-powershell">irm https://claude.ai/install.ps1 | iex</code></pre></div>
+<div class="code"><div class="bar"><span class="fname">Alternative: npm (Node 18+)</span></div><pre><code class="language-bash">npm install -g @anthropic-ai/claude-code
+claude --version
+claude doctor          # checks installation health</code></pre></div>
+
+<h3>Log in</h3>
+<p>Run <code>claude</code>. On first launch it opens a browser to sign in. You can use a <strong>Claude Pro / Max / Team / Enterprise</strong> subscription, or an <strong>Anthropic Console API key</strong> (pay per token). Companies can also route through <strong>Amazon Bedrock</strong> or <strong>Google Vertex AI</strong>.</p>
+
+<h3>Your first session</h3>
+<div class="code"><div class="bar"><span class="fname">terminal</span></div><pre><code class="language-bash">cd my-project
+claude
+&gt; what does this project do? give me a 5-bullet tour of the architecture
+&gt; /init                       # generates a starter CLAUDE.md
+&gt; add input validation to the signup form and run the tests</code></pre></div>
+
+<div class="code out"><div class="bar"><span class="fname">What you will see</span></div><pre><code class="language-text">● Read(src/forms/signup.tsx)
+● Grep("validate", path="src")
+● Update(src/forms/signup.tsx)     ← shows a diff, asks: Yes / Yes, don't ask again / No
+● Bash(npm test -- signup)          ← asks before running
+  ✓ 14 passed
+Done. Added email/password validation with inline errors; tests pass.</code></pre></div>
+
+<h3>Five habits to build on day one</h3>
+<div class="ex">
+<div class="item"><b>Read every diff before accepting</b><span>You are the reviewer. "Yes, don't ask again" is for trusted, low-risk actions only.</span></div>
+<div class="item"><b>Be specific</b><span>"Fix the bug" → "Login fails with 500 when the email has a + sign. Reproduce with a test, then fix."</span></div>
+<div class="item"><b>Point at files with @</b><span><code>@src/auth/login.ts</code> pulls that file straight into context.</span></div>
+<div class="item"><b>Stop it early</b><span>Press <strong>Esc</strong> the moment it heads the wrong way, then redirect.</span></div>
+<div class="item"><b>Commit often</b><span>Small git commits make every experiment cheap to undo.</span></div>
+</div>
+</section>
+
+<section id="beginner">
+<h2><span class="num">Section 04</span>Beginner essentials <span class="lvlbadge lb1">Beginner</span></h2>
+<p class="sub">The interface, the commands you will use every day, and how to talk to the agent.</p>
+
+<h3>Input shortcuts</h3>
+<div class="tbl"><table><thead><tr><th>Type / press</th><th>Effect</th></tr></thead><tbody>
+<tr><td><code>@path/to/file</code></td><td>Mention a file or folder; its content is added to context</td></tr>
+<tr><td><code>!npm test</code></td><td>Bash mode: run a command yourself, output goes into context</td></tr>
+<tr><td><code>/</code></td><td>Open the slash-command menu</td></tr>
+<tr><td><strong>Esc</strong></td><td>Interrupt Claude (safe; work so far is kept)</td></tr>
+<tr><td><strong>Esc Esc</strong></td><td>Rewind to an earlier message / checkpoint</td></tr>
+<tr><td><strong>Shift+Tab</strong></td><td>Cycle permission mode: normal → auto-accept edits → plan mode</td></tr>
+<tr><td><strong>Ctrl+C</strong> (twice)</td><td>Exit</td></tr>
+<tr><td><strong>↑ / ↓</strong></td><td>Previous prompts</td></tr>
+<tr><td>Paste / drag an image</td><td>Screenshots and mockups are understood</td></tr>
+<tr><td>"think hard" / "ultrathink"</td><td>Ask for deeper reasoning on hard problems</td></tr>
+</tbody></table></div>
+
+<h3>Daily slash commands</h3>
+<div class="tbl"><table><thead><tr><th>Command</th><th>Use it when</th></tr></thead><tbody>
+<tr><td><code>/init</code></td><td>First time in a repo: writes CLAUDE.md from what it finds</td></tr>
+<tr><td><code>/clear</code></td><td>Starting an unrelated task (wipes conversation, keeps CLAUDE.md)</td></tr>
+<tr><td><code>/compact [focus]</code></td><td>Long session; summarise history, e.g. <code>/compact keep the API design decisions</code></td></tr>
+<tr><td><code>/context</code></td><td>See what is filling the window</td></tr>
+<tr><td><code>/cost</code> · <code>/usage</code></td><td>Token spend / plan limits</td></tr>
+<tr><td><code>/model</code></td><td>Switch model (e.g. Opus for planning, Sonnet for bulk edits, Haiku for quick tasks)</td></tr>
+<tr><td><code>/resume</code> · <code>claude -c</code></td><td>Pick up an earlier conversation</td></tr>
+<tr><td><code>/rewind</code></td><td>Undo conversation and/or code to a checkpoint</td></tr>
+<tr><td><code>/memory</code></td><td>Open CLAUDE.md files to edit</td></tr>
+<tr><td><code>/help</code> · <code>/doctor</code></td><td>Help, diagnose installation</td></tr>
+</tbody></table></div>
+
+<h3>Prompting the agent: good vs weak</h3>
+<div class="pair">
+<div class="side fr"><h4>Weak</h4><ul>
+<li>"Add tests"</li><li>"Make it faster"</li><li>"Fix the build"</li><li>"Refactor this"</li></ul></div>
+<div class="side op"><h4>Strong</h4><ul>
+<li>"Add pytest tests for <code>parse_invoice</code> covering empty, negative and currency edge cases. No mocks."</li>
+<li>"Profile <code>/search</code>; find the slowest query and propose 2 options before changing code."</li>
+<li>"<code>npm run build</code> fails, here's the error. Find the root cause; don't silence it."</li>
+<li>"Extract the retry logic in @api/client.ts into a reusable helper; keep behaviour identical."</li></ul></div>
+</div>
+<div class="note tip"><span class="k">Formula</span><p><strong>Context</strong> (which files, what is wrong) + <strong>Goal</strong> (what done looks like) + <strong>Constraints</strong> (style, libs, don't touch X) + <strong>Verification</strong> (how to prove it works).</p></div>
+</section>
+
+<section id="must">
+<h2><span class="num">Section 05</span>Must know vs good to know</h2>
+<p class="sub">If you only learn the left column, you will still be productive and safe.</p>
+
+<div class="tbl"><table><thead><tr><th style="width:50%">Must know <span class="tag fr">essential</span></th><th>Good to know <span class="tag op">power-ups</span></th></tr></thead><tbody>
+<tr><td>Agent loop: it reads, acts, verifies, repeats</td><td>Prompt caching and why stable context is cheaper</td></tr>
+<tr><td>Context window is its only memory; <code>/clear</code>, <code>/compact</code>, <code>/context</code></td><td>Subagents to keep the main context clean</td></tr>
+<tr><td>CLAUDE.md: project rules loaded every session</td><td>Skills: on-demand know-how loaded only when relevant</td></tr>
+<tr><td>Permission prompts and modes (Shift+Tab), plan mode</td><td>Fine-grained allow/deny rules in settings.json</td></tr>
+<tr><td>Review every diff; git is your undo</td><td>Checkpoints / <code>/rewind</code>, parallel git worktrees</td></tr>
+<tr><td>Explore → Plan → Code → Verify → Commit</td><td>Test-driven loops, screenshot-driven UI iteration</td></tr>
+<tr><td><code>@file</code>, <code>!cmd</code>, Esc, Esc Esc</td><td>Custom slash commands with <code>$ARGUMENTS</code></td></tr>
+<tr><td>Never paste secrets; deny reads of <code>.env</code></td><td>Hooks for auto-format, guardrails, notifications</td></tr>
+<tr><td>Choosing a model with <code>/model</code></td><td>MCP servers (GitHub, databases, Jira, browsers)</td></tr>
+<tr><td>Bypass mode only in a throw-away container</td><td>Headless <code>claude -p</code>, GitHub Actions, Agent SDK, plugins</td></tr>
+</tbody></table></div>
+
+<div class="note warn"><span class="k">The 3 classic beginner mistakes</span><p>(1) One giant session for everything, so context rots. (2) Letting it code before agreeing on a plan for a non-trivial change. (3) Accepting edits without running tests. Every advanced technique in this guide is a fix for one of these.</p></div>
+</section>
+
+<section id="intermediate">
+<h2><span class="num">Section 06</span>Intermediate: workflow and control <span class="lvlbadge lb2">Intermediate</span></h2>
+<p class="sub">CLAUDE.md, plan mode, permissions, custom commands and MCP: turning a clever assistant into a reliable teammate.</p>
+
+<h3>The workflow that works</h3>
+<div class="fig"><img src="../images/10_workflow.png"><div class="cap">Figure 4 · Explore and plan before you let it write code. Verification closes the loop.</div></div>
+<div class="code"><div class="bar"><span class="fname">a real session, step by step</span></div><pre><code class="language-text">&gt; Read @src/billing and explain how invoices are generated. Don't write code yet.
+&gt; [Shift+Tab → plan mode] Plan how to add multi-currency support. List files to change and risks.
+&gt; The plan looks good, but keep the DB schema backward compatible. Go ahead.
+&gt; Run the billing tests and fix any failures.
+&gt; Commit with a descriptive message and open a PR.</code></pre></div>
+
+<h3>CLAUDE.md: the project brain</h3>
+<p>A markdown file at the repo root that is <strong>automatically loaded into every session</strong>. Put what a new senior engineer would need on day one: commands, architecture, conventions, gotchas. Keep it short (it costs tokens every turn) and specific.</p>
+<div class="code"><div class="bar"><span class="fname">CLAUDE.md</span></div><pre><code class="language-markdown"># ShopLite API
+
+## Commands
+- Run app: `uvicorn app.main:app --reload`
+- Tests: `pytest -q` (single test: `pytest tests/test_cart.py::test_total -q`)
+- Lint/format: `ruff check . --fix && ruff format .`
+
+## Architecture
+- FastAPI app in `app/`, routers in `app/routers/`, business logic in `app/services/`
+- Money is always `Decimal`, never float. Prices stored in cents in the DB.
+
+## Rules
+- IMPORTANT: every new endpoint needs a test in `tests/`
+- Don't edit files in `migrations/` by hand; use `alembic revision --autogenerate`
+- Prefer small functions; type-hint everything
+
+## See also
+@docs/api-conventions.md</code></pre></div>
+
+<h3>Plan mode</h3>
+<p>Press <strong>Shift+Tab</strong> until you see <em>plan mode</em>, or start with <code>claude --permission-mode plan</code>. Claude can read and research but <strong>cannot edit or run state-changing commands</strong>. It presents a plan you approve, edit or reject. Use it for anything touching more than a couple of files.</p>
+
+<h3>Permissions</h3>
+<div class="fig"><img src="../images/04_permission_flow.png"><div class="cap">Figure 5 · Hooks run first, then deny → ask → allow rules, then the current mode.</div></div>
+<div class="code"><div class="bar"><span class="fname">.claude/settings.json</span></div><pre><code class="language-json">{
+  "permissions": {
+    "allow": ["Bash(pytest:*)", "Bash(ruff:*)", "Bash(git status)", "Bash(git diff:*)"],
+    "ask":   ["Bash(git push:*)"],
+    "deny":  ["Read(./.env)", "Read(./secrets/**)", "Bash(rm -rf:*)", "Bash(curl:*)"]
+  }
+}</code></pre></div>
+<div class="tbl"><table><thead><tr><th>Mode</th><th>Edits</th><th>Commands</th><th>Use for</th></tr></thead><tbody>
+<tr><td><code>default</code></td><td>asks</td><td>asks (unless allowed)</td><td>normal work</td></tr>
+<tr><td><code>acceptEdits</code></td><td>auto</td><td>asks</td><td>trusted refactors you'll review in git</td></tr>
+<tr><td><code>plan</code></td><td>blocked</td><td>read-only</td><td>research and design</td></tr>
+<tr><td><code>bypassPermissions</code></td><td>auto</td><td>auto</td><td>isolated containers / CI sandboxes only</td></tr>
+</tbody></table></div>
+
+<h3>Custom slash commands</h3>
+<p>Save a reusable prompt as a markdown file; it becomes <code>/name</code>. <code>$ARGUMENTS</code> (or <code>$1</code>, <code>$2</code>) is replaced by what you type after it. Files in <code>.claude/commands/</code> are shared with the team; <code>~/.claude/commands/</code> are yours everywhere. (Skills, below, are the newer, more capable form of the same idea.)</p>
+<div class="code"><div class="bar"><span class="fname">.claude/commands/fix-issue.md</span></div><pre><code class="language-markdown">---
+description: Fix a GitHub issue end to end
+allowed-tools: Bash(gh issue view:*), Bash(pytest:*), Edit, Read, Grep
+---
+Fix GitHub issue #$ARGUMENTS.
+1. `gh issue view $ARGUMENTS` to read it.
+2. Find the relevant code; write a failing test that reproduces it.
+3. Fix the code until the test passes; run the full suite.
+4. Summarise the root cause in 3 lines.</code></pre></div>
+<p>Usage: <code>/fix-issue 142</code></p>
+
+<h3>MCP: connect external tools</h3>
+<p>The <strong>Model Context Protocol</strong> is an open standard for plugging tools and data into AI apps. An MCP server exposes tools (e.g. <code>create_issue</code>, <code>query</code>); Claude Code shows them to the model as <code>mcp__server__tool</code>.</p>
+<div class="code"><div class="bar"><span class="fname">terminal</span></div><pre><code class="language-bash"># remote HTTP server
+claude mcp add --transport http github https://api.githubcopilot.com/mcp/
+# local process server (stdio)
+claude mcp add postgres -- npx -y @modelcontextprotocol/server-postgres postgresql://localhost/shop
+claude mcp list
+# inside a session: /mcp  (status, auth)</code></pre></div>
+<div class="code"><div class="bar"><span class="fname">.mcp.json (project scope, committed)</span></div><pre><code class="language-json">{
+  "mcpServers": {
+    "postgres": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-postgres", "${DATABASE_URL}"]
+    }
+  }
+}</code></pre></div>
+<div class="note warn"><span class="k">Careful</span><p>Every MCP server's tool schemas take context space, and a server can return untrusted text (issue bodies, web pages). Only connect servers you trust and need.</p></div>
+</section>
+
+<section id="advanced">
+<h2><span class="num">Section 07</span>Advanced: scale, automate, extend <span class="lvlbadge lb3">Advanced</span></h2>
+<p class="sub">Subagents, skills, hooks, headless mode, CI, parallel sessions, the Agent SDK and plugins.</p>
+
+<div class="fig"><img src="../images/05_extension_map.png"><div class="cap">Figure 6 · Pick the right extension point: always-on vs on-demand vs deterministic.</div></div>
+
+<h3>Subagents</h3>
+<div class="fig"><img src="../images/06_subagents.png"><div class="cap">Figure 7 · Each subagent has its own context window and tool list; only a summary returns.</div></div>
+<div class="code"><div class="bar"><span class="fname">.claude/agents/code-reviewer.md</span></div><pre><code class="language-markdown">---
+name: code-reviewer
+description: Expert reviewer. Use PROACTIVELY after any code change to check correctness, security and tests.
+tools: Read, Grep, Glob, Bash
+model: opus
+---
+You are a senior reviewer. Run `git diff` to see recent changes, then check:
+- correctness and edge cases; error handling
+- security: injection, secrets, authz
+- tests: are new paths covered?
+Report findings as: CRITICAL / WARNING / SUGGESTION with file:line. Do not edit files.</code></pre></div>
+<p>Invoke explicitly ("use the code-reviewer subagent on my changes") or let Claude delegate automatically based on the <code>description</code>. Create interactively with <code>/agents</code>.</p>
+
+<h3>Skills</h3>
+<p>A skill is a folder with a <code>SKILL.md</code> (plus optional scripts, templates, references). At startup only each skill's <strong>name and description</strong> are loaded; the body is read <strong>only when the task needs it</strong> (progressive disclosure). That lets you ship a lot of know-how without bloating context.</p>
+<div class="code"><div class="bar"><span class="fname">.claude/skills/release-notes/SKILL.md</span></div><pre><code class="language-markdown">---
+name: release-notes
+description: Write release notes from git history. Use when asked for a changelog or release notes.
+---
+1. Run `python .claude/skills/release-notes/collect.py --since last-tag`.
+2. Group commits into Features / Fixes / Breaking changes.
+3. Follow the tone in `template.md` in this folder. Max 1 line per item.</code></pre></div>
+
+<h3>Hooks: deterministic guardrails</h3>
+<p>CLAUDE.md is advice the model <em>usually</em> follows. A hook is a shell command the harness <em>always</em> runs on an event. Events include <code>PreToolUse</code>, <code>PostToolUse</code>, <code>UserPromptSubmit</code>, <code>Notification</code>, <code>Stop</code>, <code>SubagentStop</code>, <code>PreCompact</code>, <code>SessionStart</code>, <code>SessionEnd</code>. The hook gets a JSON payload on stdin; <strong>exit code 2 blocks</strong> the action and sends your stderr back to Claude.</p>
+<div class="code"><div class="bar"><span class="fname">.claude/settings.json (hooks)</span></div><pre><code class="language-json">{
+  "hooks": {
+    "PostToolUse": [
+      { "matcher": "Edit|Write",
+        "hooks": [{ "type": "command", "command": "ruff format . --quiet" }] }
+    ],
+    "PreToolUse": [
+      { "matcher": "Bash",
+        "hooks": [{ "type": "command", "command": "python .claude/hooks/block_dangerous.py" }] }
+    ]
+  }
+}</code></pre></div>
+<div class="code"><div class="bar"><span class="fname">.claude/hooks/block_dangerous.py</span></div><pre><code class="language-python">import json, re, sys
+
+payload = json.load(sys.stdin)                 # {"tool_name": "Bash", "tool_input": {...}}
+cmd = payload.get("tool_input", {}).get("command", "")
+BLOCK = [r"rm\s+-rf\s+/", r"git\s+push\s+.*--force", r"DROP\s+TABLE", r"\.env\b"]
+for pat in BLOCK:
+    if re.search(pat, cmd, re.IGNORECASE):
+        print(f"Blocked by policy: matches {pat!r}. Find a safer approach.", file=sys.stderr)
+        sys.exit(2)                             # 2 = block + feed reason back to Claude
+sys.exit(0)</code></pre></div>
+
+<h3>Headless mode: Claude Code as a CLI tool</h3>
+<div class="code"><div class="bar"><span class="fname">terminal</span></div><pre><code class="language-bash">claude -p "summarise what changed in the last 10 commits"
+git diff main | claude -p "review this diff for security issues" --output-format json
+claude -p "fix lint errors in src/" --allowedTools "Edit,Bash(ruff:*)" --max-turns 10
+claude -p "triage" --output-format stream-json     # stream events for programs</code></pre></div>
+
+<h3>GitHub Actions</h3>
+<p>Run <code>/install-github-app</code> in a session to set up the app and secrets. Then mention <code>@claude</code> in any PR or issue, or run it on every PR:</p>
+<div class="code"><div class="bar"><span class="fname">.github/workflows/claude-review.yml</span></div><pre><code class="language-yaml">name: Claude PR review
+on:
+  pull_request:
+    types: [opened, synchronize]
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    permissions: { contents: read, pull-requests: write }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: anthropics/claude-code-action@v1
+        with:
+          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          prompt: |
+            Review this PR for bugs, security and missing tests.
+            Follow CLAUDE.md. Post concise inline comments.
+          claude_args: "--max-turns 8"</code></pre></div>
+
+<h3>Parallel sessions with git worktrees</h3>
+<div class="code"><div class="bar"><span class="fname">terminal</span></div><pre><code class="language-bash">git worktree add ../shop-feature-a -b feature-a
+git worktree add ../shop-bugfix-b  -b bugfix-b
+cd ../shop-feature-a &amp;&amp; claude      # terminal 1
+cd ../shop-bugfix-b  &amp;&amp; claude      # terminal 2: independent files, no conflicts</code></pre></div>
+
+<h3>Agent SDK: build your own agents</h3>
+<p>The <strong>Claude Agent SDK</strong> (Python and TypeScript) exposes the same harness (loop, tools, permissions, subagents, MCP) as a library.</p>
+<div class="code"><div class="bar"><span class="fname">sdk_review_bot.py</span></div><pre><code class="language-python">import asyncio
+from claude_agent_sdk import query, ClaudeAgentOptions
+
+async def main():
+    options = ClaudeAgentOptions(
+        cwd=".",
+        allowed_tools=["Read", "Grep", "Glob", "Bash"],
+        permission_mode="default",
+        system_prompt="You are a strict code reviewer. Never edit files.",
+        max_turns=15,
+    )
+    async for message in query(prompt="Review the last commit for bugs", options=options):
+        print(message)
+
+asyncio.run(main())</code></pre></div>
+
+<h3>Configuration hierarchy and plugins</h3>
+<div class="fig"><img src="../images/07_settings_hierarchy.png"><div class="cap">Figure 8 · Managed settings beat everything; user settings are the fallback.</div></div>
+<div class="code"><div class="bar"><span class="fname">inside a session</span></div><pre><code class="language-text">/plugin marketplace add your-org/claude-plugins
+/plugin install backend-toolkit@your-org
+/plugin                     # browse, enable, disable</code></pre></div>
+</section>
+
+<section id="companies">
+<h2><span class="num">Section 08</span>How companies use Claude Code</h2>
+<p class="sub">Common adoption patterns from engineering teams, from individual productivity to organisation-wide automation.</p>
+
+<div class="fig"><img src="../images/09_enterprise.png"><div class="cap">Figure 9 · Four usage patterns sitting on one governance layer.</div></div>
+
+<h3>Common use cases by team</h3>
+<div class="tbl"><table><thead><tr><th>Team</th><th>Typical use</th><th>Features used</th></tr></thead><tbody>
+<tr><td>Product engineering</td><td>Feature work, refactors, test writing, codebase onboarding</td><td>Plan mode, CLAUDE.md, worktrees</td></tr>
+<tr><td>Platform / DevEx</td><td>Shared plugins, PR review bot, large migrations (framework/language upgrades)</td><td>Plugins, GitHub Actions, headless <code>-p</code></td></tr>
+<tr><td>SRE / Infra</td><td>Incident triage, log analysis, Terraform and k8s changes</td><td>MCP (monitoring, cloud), hooks as guardrails</td></tr>
+<tr><td>Security</td><td>Security review of diffs, dependency audits, policy checks</td><td><code>/security-review</code>, subagents, deny rules</td></tr>
+<tr><td>Data / ML</td><td>Notebook and pipeline work, SQL, data-quality scripts</td><td>MCP (DB), notebook editing</td></tr>
+<tr><td>Non-engineers</td><td>Internal tools, dashboards, spreadsheet automation, docs</td><td>Desktop app, skills, templates</td></tr>
+</tbody></table></div>
+
+<h3>What a mature setup looks like</h3>
+<ol class="list">
+<li><strong>Repo hygiene:</strong> every repo has a reviewed CLAUDE.md; <code>.claude/settings.json</code> with allow/deny rules is committed.</li>
+<li><strong>Shared toolkit:</strong> an internal plugin marketplace with team commands, review/test subagents, skills and approved MCP servers.</li>
+<li><strong>Guardrails:</strong> managed settings deny reading secrets, disable bypass mode, pin approved MCP servers; hooks enforce formatting and block risky commands.</li>
+<li><strong>CI integration:</strong> Claude reviews every PR, fixes failing CI on request, and turns labelled issues into draft PRs. Humans still approve merges.</li>
+<li><strong>Data residency &amp; billing:</strong> via Anthropic Team/Enterprise plans, or Bedrock / Vertex inside the company's cloud account.</li>
+<li><strong>Measurement:</strong> OpenTelemetry export (<code>CLAUDE_CODE_ENABLE_TELEMETRY=1</code>) for usage, cost, and acceptance rates per team.</li>
+</ol>
+
+<div class="note prod"><span class="k">Rollout advice</span><p>Start with a 2–4 week pilot in one team, measure cycle time and PR throughput, write the shared CLAUDE.md and plugin from what the pilot learned, then expand. The tool pays off most when the <em>team</em> invests in context (CLAUDE.md, commands, tests), not just individuals.</p></div>
+
+<div class="code"><div class="bar"><span class="fname">managed-settings.json (deployed by IT)</span></div><pre><code class="language-json">{
+  "permissions": {
+    "deny": ["Read(**/.env)", "Read(**/*.pem)", "Bash(curl:*)", "WebFetch"],
+    "disableBypassPermissionsMode": "disable"
+  },
+  "env": { "CLAUDE_CODE_ENABLE_TELEMETRY": "1" }
+}</code></pre></div>
+</section>
+
+<section id="casestudy">
+<h2><span class="num">Section 09</span>Case study: shipping a feature at ShopLite</h2>
+<p class="sub">A complete, realistic walk-through: a small e-commerce team adds discount codes to their FastAPI service using every technique in this guide.</p>
+
+<h3>The situation</h3>
+<p><strong>ShopLite</strong> (fictional) is a 6-engineer startup with a Python FastAPI backend. Product wants <strong>discount codes</strong> at checkout: percentage or fixed-amount codes, with expiry dates and usage limits. The team has been burned by float rounding bugs in money code before, and reviews are a bottleneck.</p>
+
+<div class="tbl"><table><thead><tr><th>Goal</th><th>Constraint</th><th>Success metric</th></tr></thead><tbody>
+<tr><td>Discount codes at checkout</td><td>Money must be <code>Decimal</code>; no breaking API changes</td><td>Feature merged in 1 day with ≥90% test coverage on new code</td></tr>
+</tbody></table></div>
+
+<h3>Phase 1 · Set up the project for the agent</h3>
+<p>Ana, the tech lead, runs <code>/init</code>, then trims the result into the CLAUDE.md shown in Section 06. She commits a permission file allowing <code>pytest</code> and <code>ruff</code>, denying <code>.env</code>, and adds a <code>PostToolUse</code> hook that runs <code>ruff format</code> after every edit, so style is never a review topic again.</p>
+
+<h3>Phase 2 · Explore (no code yet)</h3>
+<div class="code"><div class="bar"><span class="fname">prompt</span></div><pre><code class="language-text">&gt; Read @app/services/cart.py and @app/routers/checkout.py. Explain how the cart total
+  is computed and where tax is applied. Don't write code yet.</code></pre></div>
+<div class="code out"><div class="bar"><span class="fname">Claude (summary)</span></div><pre><code class="language-text">Cart.total() sums line items (Decimal, cents), then checkout applies tax via
+tax_service.apply(). Discount must be applied BEFORE tax per your CLAUDE.md
+"pricing order" note. There is no persistence layer for promotions yet.</code></pre></div>
+
+<h3>Phase 3 · Plan (plan mode)</h3>
+<div class="code out"><div class="bar"><span class="fname">Claude's plan (approved with one change)</span></div><pre><code class="language-text">1. app/models/discount.py      DiscountCode model (code, kind, value, expires_at, max_uses, used)
+2. migrations/                 alembic autogenerate
+3. app/services/discount.py    validate_code(), apply_discount(subtotal) -&gt; Decimal
+4. app/routers/checkout.py     optional "discount_code" field (backward compatible)
+5. tests/test_discount.py      expiry, max uses, percent/fixed, rounding, never below 0
+Risk: concurrent redemptions could exceed max_uses -&gt; use SELECT ... FOR UPDATE
+Ana: "Also reject codes case-insensitively duplicated. Go."</code></pre></div>
+
+<h3>Phase 4 · Code: the core service Claude wrote</h3>
+<div class="code"><div class="bar"><span class="fname">app/services/discount.py</span></div><pre><code class="language-python">from dataclasses import dataclass
+from datetime import datetime, timezone
+from decimal import Decimal, ROUND_HALF_UP
+from enum import Enum
+
+class Kind(str, Enum):
+    PERCENT = "percent"
+    FIXED = "fixed"
+
+class DiscountError(ValueError):
+    pass
+
+@dataclass
+class DiscountCode:
+    code: str
+    kind: Kind
+    value: Decimal                 # percent (e.g. 15) or fixed amount in currency units
+    expires_at: datetime | None = None
+    max_uses: int | None = None
+    used: int = 0
+
+def validate(dc: DiscountCode, now: datetime | None = None) -&gt; None:
+    now = now or datetime.now(timezone.utc)
+    if dc.expires_at and now &gt;= dc.expires_at:
+        raise DiscountError(f"Code {dc.code} has expired")
+    if dc.max_uses is not None and dc.used &gt;= dc.max_uses:
+        raise DiscountError(f"Code {dc.code} has reached its usage limit")
+    if dc.value &lt;= 0 or (dc.kind is Kind.PERCENT and dc.value &gt; 100):
+        raise DiscountError("Invalid discount value")
+
+def apply_discount(subtotal: Decimal, dc: DiscountCode, now: datetime | None = None) -&gt; Decimal:
+    """Return the new subtotal. Applied BEFORE tax. Never below zero."""
+    validate(dc, now)
+    if dc.kind is Kind.PERCENT:
+        off = subtotal * dc.value / Decimal(100)
+    else:
+        off = dc.value
+    new = max(subtotal - off, Decimal("0"))
+    return new.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)</code></pre></div>
+
+<div class="code"><div class="bar"><span class="fname">tests/test_discount.py (excerpt)</span></div><pre><code class="language-python">from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+import pytest
+from app.services.discount import DiscountCode, Kind, apply_discount, DiscountError
+
+NOW = datetime(2026, 12, 1, tzinfo=timezone.utc)
+
+def test_percent_rounds_half_up():
+    dc = DiscountCode("SAVE15", Kind.PERCENT, Decimal("15"))
+    assert apply_discount(Decimal("19.99"), dc, NOW) == Decimal("16.99")
+
+def test_fixed_never_negative():
+    dc = DiscountCode("TENOFF", Kind.FIXED, Decimal("10"))
+    assert apply_discount(Decimal("4.50"), dc, NOW) == Decimal("0.00")
+
+def test_expired_code_rejected():
+    dc = DiscountCode("OLD", Kind.FIXED, Decimal("5"), expires_at=NOW - timedelta(days=1))
+    with pytest.raises(DiscountError, match="expired"):
+        apply_discount(Decimal("50"), dc, NOW)
+
+def test_usage_limit():
+    dc = DiscountCode("ONCE", Kind.FIXED, Decimal("5"), max_uses=1, used=1)
+    with pytest.raises(DiscountError, match="usage limit"):
+        apply_discount(Decimal("50"), dc, NOW)</code></pre></div>
+
+<h3>Phase 5 · Verify</h3>
+<div class="code out"><div class="bar"><span class="fname">Bash(pytest -q --cov=app/services/discount)</span></div><pre><code class="language-text">.........                                                    [100%]
+9 passed in 0.41s
+app/services/discount.py      31      1    97%</code></pre></div>
+<p>Then Ana asks: <em>"use the code-reviewer subagent on the diff."</em> The reviewer flags one <strong>WARNING</strong>: the router increments <code>used</code> after the order commits, so two parallel checkouts could both pass validation. Claude moves the increment into the same transaction with a row lock and adds a concurrency test.</p>
+
+<h3>Phase 6 · Commit and CI</h3>
+<div class="code"><div class="bar"><span class="fname">prompt</span></div><pre><code class="language-text">&gt; Commit with a conventional-commit message, push the branch and open a PR
+  that explains the design and links issue #212.</code></pre></div>
+<p>The GitHub Action reviews the PR automatically and suggests a docstring fix; a human approves and merges.</p>
+
+<h3>Outcome and lessons</h3>
+<div class="tbl"><table><thead><tr><th>What</th><th>Result</th></tr></thead><tbody>
+<tr><td>Time</td><td>~half a day from ticket to merged PR (team's previous estimate: 2–3 days)</td></tr>
+<tr><td>Quality</td><td>97% coverage on new service; race condition caught before production</td></tr>
+<tr><td>Review load</td><td>Style comments eliminated by the format hook; human review focused on design</td></tr>
+</tbody></table></div>
+<div class="ex">
+<div class="item"><b>Context first</b><span>A precise CLAUDE.md ("Decimal, cents, discount before tax") prevented the classic bug class.</span></div>
+<div class="item"><b>Plan mode paid for itself</b><span>The concurrency risk surfaced in the plan, not in production.</span></div>
+<div class="item"><b>Deterministic beats hopeful</b><span>Formatting via a hook, not a CLAUDE.md request.</span></div>
+<div class="item"><b>Two agents &gt; one</b><span>A reviewer subagent with a fresh context saw what the author agent missed.</span></div>
+</div>
+</section>
+
+<section id="lab">
+<h2><span class="num">Section 10</span>Hands-on lab: you build it, step by step</h2>
+<p class="sub">Build a Python "Expense Tracker" CLI with Claude Code. I tell you exactly what to do; you execute each step and tick the checkpoint before moving on.</p>
+
+<div class="note tip"><span class="k">Before you start</span><p>You need: Claude Code installed and logged in, Python 3.10+, git. Time: 60–90 minutes. Each step lists <strong>what to type</strong>, <strong>what should happen</strong>, and a <strong>checkpoint</strong>. The companion <code>claude_code_tutorial.py lab</code> command can verify your progress.</p></div>
+
+<div class="step"><div class="sh">Step 1 · Create the project</div>
+<div class="code"><div class="bar"><span class="fname">terminal</span></div><pre><code class="language-bash">mkdir expense-tracker &amp;&amp; cd expense-tracker
+git init
+python -m venv .venv
+# Windows: .venv\Scripts\activate     macOS/Linux: source .venv/bin/activate
+pip install pytest</code></pre></div>
+<div class="check">An empty git repo with an active virtual environment.</div></div>
+
+<div class="step"><div class="sh">Step 2 · Start Claude and explore its controls</div>
+<div class="code"><div class="bar"><span class="fname">terminal</span></div><pre><code class="language-text">claude
+&gt; /help
+&gt; /model          (pick a model; note what is available)
+&gt; /context        (see the near-empty context window)</code></pre></div>
+<div class="check">You can see the help, current model, and context breakdown.</div></div>
+
+<div class="step"><div class="sh">Step 3 · Plan before code (plan mode)</div>
+<p>Press <strong>Shift+Tab</strong> until the footer says <em>plan mode</em>, then type:</p>
+<div class="code"><div class="bar"><span class="fname">prompt</span></div><pre><code class="language-text">I want a Python CLI expense tracker. Commands: add &lt;amount&gt; &lt;category&gt; [--note],
+list [--category], summary (total per category), delete &lt;id&gt;. Store data in
+expenses.json. Use argparse and Decimal for money. Package layout: expense_tracker/
+with cli.py, storage.py, models.py, and tests/ with pytest.
+Propose a plan: files, functions, and test cases. Don't write code yet.</code></pre></div>
+<div class="check">Claude shows a plan with files, functions and tests. Read it. Ask for one change (e.g. "add a --month filter to summary"), then approve.</div></div>
+
+<div class="step"><div class="sh">Step 4 · Let it implement</div>
+<p>Approve the plan (Claude leaves plan mode). Accept edits one by one: <strong>read each diff</strong>. When it asks to run <code>pytest</code>, choose <em>Yes, don't ask again</em> for pytest.</p>
+<div class="check"><code>python -m expense_tracker.cli add 12.50 food --note lunch</code> works and <code>pytest -q</code> is green.</div></div>
+
+<div class="step"><div class="sh">Step 5 · Create CLAUDE.md</div>
+<div class="code"><div class="bar"><span class="fname">prompt</span></div><pre><code class="language-text">&gt; /init
+&gt; Edit CLAUDE.md: add a rule "money is always Decimal, never float" and
+  "every new command needs a test". Keep it under 30 lines.</code></pre></div>
+<div class="check">CLAUDE.md exists with commands, layout and your two rules. Commit: <code>!git add -A &amp;&amp; git commit -m "feat: expense tracker v1"</code></div></div>
+
+<div class="step"><div class="sh">Step 6 · Test-driven feature</div>
+<div class="code"><div class="bar"><span class="fname">prompt</span></div><pre><code class="language-text">&gt; Add an "export --csv out.csv" command. First write failing tests and show me
+  them failing. Then implement until they pass. Don't change the tests.</code></pre></div>
+<div class="check">You saw red tests, then green tests. Notice how Claude loops on test output by itself.</div></div>
+
+<div class="step"><div class="sh">Step 7 · Lock down permissions</div>
+<p>Create <code>.claude/settings.json</code> (ask Claude to do it, or write it yourself):</p>
+<div class="code"><div class="bar"><span class="fname">.claude/settings.json</span></div><pre><code class="language-json">{
+  "permissions": {
+    "allow": ["Bash(pytest:*)", "Bash(python -m expense_tracker.cli:*)", "Bash(git status)", "Bash(git diff:*)"],
+    "deny":  ["Read(./.env)", "Bash(rm -rf:*)"]
+  }
+}</code></pre></div>
+<div class="check">Restart <code>claude</code>; pytest now runs without prompting. Ask it to "read .env": it is refused.</div></div>
+
+<div class="step"><div class="sh">Step 8 · Add a formatting hook</div>
+<div class="code"><div class="bar"><span class="fname">terminal + settings</span></div><pre><code class="language-text">pip install ruff
+Add to .claude/settings.json:
+"hooks": { "PostToolUse": [ { "matcher": "Edit|Write",
+   "hooks": [ { "type": "command", "command": "ruff format . --quiet" } ] } ] }</code></pre></div>
+<div class="check">Ask Claude to make any edit; the file is auto-formatted. Run <code>/hooks</code> to see it registered.</div></div>
+
+<div class="step"><div class="sh">Step 9 · Your own slash command</div>
+<div class="code"><div class="bar"><span class="fname">.claude/commands/add-command.md</span></div><pre><code class="language-markdown">---
+description: Add a new CLI command with tests
+---
+Add a new CLI command to expense_tracker: $ARGUMENTS
+Follow CLAUDE.md. Write tests first, implement, run pytest, update README usage.</code></pre></div>
+<div class="check">Run <code>/add-command budget &lt;category&gt; &lt;limit&gt; that warns when exceeded</code>.</div></div>
+
+<div class="step"><div class="sh">Step 10 · A reviewer subagent</div>
+<div class="code"><div class="bar"><span class="fname">prompt</span></div><pre><code class="language-text">&gt; /agents   → Create new agent → Project → "Generate with Claude":
+  "A read-only reviewer that runs git diff and reports bugs, missing tests and
+   float-vs-Decimal issues. Tools: Read, Grep, Glob, Bash."
+&gt; Use the reviewer subagent on all uncommitted changes.</code></pre></div>
+<div class="check"><code>.claude/agents/reviewer.md</code> exists; you got a review report. Fix anything critical, then commit.</div></div>
+
+<div class="step"><div class="sh">Step 11 · Context hygiene drill</div>
+<div class="code"><div class="bar"><span class="fname">prompt</span></div><pre><code class="language-text">&gt; /context                                  (note the %)
+&gt; /compact keep the list of commands and open TODOs
+&gt; /context                                  (compare)
+&gt; /clear                                    (fresh start, CLAUDE.md still loaded)</code></pre></div>
+<div class="check">You can explain what each of the three commands did to the window.</div></div>
+
+<div class="step"><div class="sh">Step 12 · Headless automation</div>
+<div class="code"><div class="bar"><span class="fname">terminal (exit claude first)</span></div><pre><code class="language-bash">claude -p "List the CLI commands this project supports as a markdown table" &gt; COMMANDS.md
+git diff HEAD~1 | claude -p "Write a one-line conventional commit message for this diff"
+claude -p "Run the tests and reply only PASS or FAIL" --allowedTools "Bash(pytest:*)" --output-format json</code></pre></div>
+<div class="check">COMMANDS.md was generated without opening a session. You've used Claude Code as a Unix tool.</div></div>
+
+<div class="step"><div class="sh">Step 13 · Bonus: the Agent SDK</div>
+<div class="code"><div class="bar"><span class="fname">terminal</span></div><pre><code class="language-bash">pip install claude-agent-sdk
+python claude_code_tutorial.py sdk-demo --prompt "How many tests does this project have?"</code></pre></div>
+<div class="check">The companion script ran an agent from Python. Read its source to see the options.</div></div>
+
+<div class="note prod"><span class="k">Finish line</span><p>You've used: plan mode, TDD loop, CLAUDE.md, permission rules, hooks, a custom command, a subagent, context management, headless mode and the SDK. That is the full intermediate-to-advanced toolkit. Run <code>python claude_code_tutorial.py lab --check ./expense-tracker</code> to self-grade.</p></div>
+</section>
+
+<section id="cheatsheet">
+<h2><span class="num">Section 11</span>Cheat sheet</h2>
+<p class="sub">Everything on two pages. Print it.</p>
+
+<div class="cs-grid">
+<div class="cs-card"><h4>Launch &amp; CLI flags</h4><table>
+<tr><td><code>claude</code></td><td>interactive session</td></tr>
+<tr><td><code>claude "task"</code></td><td>start with a prompt</td></tr>
+<tr><td><code>claude -p "task"</code></td><td>headless, print &amp; exit</td></tr>
+<tr><td><code>claude -c</code></td><td>continue last session</td></tr>
+<tr><td><code>claude -r</code></td><td>pick a session to resume</td></tr>
+<tr><td><code>--model opus|sonnet|haiku</code></td><td>choose model</td></tr>
+<tr><td><code>--permission-mode plan</code></td><td>start in plan mode</td></tr>
+<tr><td><code>--allowedTools "Bash(npm:*)"</code></td><td>pre-approve tools</td></tr>
+<tr><td><code>--output-format json</code></td><td>machine-readable</td></tr>
+<tr><td><code>--max-turns 10</code></td><td>cap loop length</td></tr>
+<tr><td><code>--add-dir ../lib</code></td><td>extra working dir</td></tr>
+<tr><td><code>claude update</code> · <code>doctor</code></td><td>update / diagnose</td></tr>
+</table></div>
+
+<div class="cs-card"><h4>Keys &amp; input</h4><table>
+<tr><td><strong>Esc</strong></td><td>interrupt</td></tr>
+<tr><td><strong>Esc Esc</strong></td><td>rewind / checkpoints</td></tr>
+<tr><td><strong>Shift+Tab</strong></td><td>cycle modes (edits / plan)</td></tr>
+<tr><td><strong>Ctrl+C ×2</strong></td><td>exit</td></tr>
+<tr><td><strong>↑</strong></td><td>prompt history</td></tr>
+<tr><td><code>@file</code></td><td>add file to context</td></tr>
+<tr><td><code>!cmd</code></td><td>run shell yourself</td></tr>
+<tr><td><code>/</code></td><td>command menu</td></tr>
+<tr><td>Paste image</td><td>screenshots, mockups</td></tr>
+<tr><td>"think hard" / "ultrathink"</td><td>deeper reasoning</td></tr>
+<tr><td><code>\</code> + Enter</td><td>newline in prompt</td></tr>
+</table></div>
+
+<div class="cs-card"><h4>Slash commands</h4><table>
+<tr><td><code>/init</code></td><td>create CLAUDE.md</td></tr>
+<tr><td><code>/clear</code></td><td>new conversation</td></tr>
+<tr><td><code>/compact [focus]</code></td><td>summarise history</td></tr>
+<tr><td><code>/context</code></td><td>window usage</td></tr>
+<tr><td><code>/cost</code> · <code>/usage</code></td><td>spend / limits</td></tr>
+<tr><td><code>/model</code></td><td>switch model</td></tr>
+<tr><td><code>/rewind</code> · <code>/resume</code></td><td>undo / old sessions</td></tr>
+<tr><td><code>/memory</code></td><td>edit CLAUDE.md</td></tr>
+<tr><td><code>/permissions</code></td><td>rules</td></tr>
+<tr><td><code>/agents</code> · <code>/hooks</code> · <code>/mcp</code></td><td>manage extensions</td></tr>
+<tr><td><code>/plugin</code></td><td>marketplaces</td></tr>
+<tr><td><code>/review</code> · <code>/security-review</code></td><td>review code</td></tr>
+<tr><td><code>/install-github-app</code></td><td>CI setup</td></tr>
+<tr><td><code>/config</code> · <code>/status</code></td><td>settings, account</td></tr>
+</table></div>
+
+<div class="cs-card"><h4>Files &amp; locations</h4><table>
+<tr><td><code>CLAUDE.md</code></td><td>project memory (commit)</td></tr>
+<tr><td><code>~/.claude/CLAUDE.md</code></td><td>personal memory</td></tr>
+<tr><td><code>.claude/settings.json</code></td><td>team settings</td></tr>
+<tr><td><code>.claude/settings.local.json</code></td><td>personal, git-ignored</td></tr>
+<tr><td><code>~/.claude/settings.json</code></td><td>user global</td></tr>
+<tr><td><code>.claude/commands/*.md</code></td><td>slash commands</td></tr>
+<tr><td><code>.claude/agents/*.md</code></td><td>subagents</td></tr>
+<tr><td><code>.claude/skills/*/SKILL.md</code></td><td>skills</td></tr>
+<tr><td><code>.mcp.json</code></td><td>project MCP servers</td></tr>
+<tr><td><code>@path</code> in CLAUDE.md</td><td>import another file</td></tr>
+</table></div>
+
+<div class="cs-card"><h4>Permission rules</h4><table>
+<tr><td><code>Bash(npm test)</code></td><td>exact command</td></tr>
+<tr><td><code>Bash(npm run test:*)</code></td><td>prefix match</td></tr>
+<tr><td><code>Edit(src/**)</code></td><td>path glob</td></tr>
+<tr><td><code>Read(./.env)</code></td><td>(deny) secrets</td></tr>
+<tr><td><code>WebFetch(domain:x.com)</code></td><td>per domain</td></tr>
+<tr><td><code>mcp__github__*</code></td><td>all tools of a server</td></tr>
+<tr><td>Precedence</td><td>deny &gt; ask &gt; allow</td></tr>
+<tr><td>Modes</td><td>default · acceptEdits · plan · bypassPermissions</td></tr>
+</table></div>
+
+<div class="cs-card"><h4>Hooks</h4><table>
+<tr><td><code>PreToolUse</code></td><td>before a tool; can block</td></tr>
+<tr><td><code>PostToolUse</code></td><td>after; format, lint, log</td></tr>
+<tr><td><code>UserPromptSubmit</code></td><td>inject context, validate</td></tr>
+<tr><td><code>Stop</code> · <code>SubagentStop</code></td><td>turn ended</td></tr>
+<tr><td><code>Notification</code></td><td>needs your input</td></tr>
+<tr><td><code>SessionStart/End</code></td><td>setup, cleanup</td></tr>
+<tr><td><code>PreCompact</code></td><td>before compaction</td></tr>
+<tr><td>Exit 0 / 2</td><td>OK / block (stderr → Claude)</td></tr>
+<tr><td><code>matcher</code></td><td>tool-name regex, e.g. <code>Edit|Write</code></td></tr>
+</table></div>
+
+<div class="cs-card"><h4>MCP</h4><table>
+<tr><td><code>claude mcp add name -- cmd args</code></td><td>stdio server</td></tr>
+<tr><td><code>claude mcp add --transport http name URL</code></td><td>remote server</td></tr>
+<tr><td><code>--scope local|project|user</code></td><td>where saved</td></tr>
+<tr><td><code>claude mcp list</code> · <code>remove</code></td><td>manage</td></tr>
+<tr><td><code>/mcp</code></td><td>status, OAuth login</td></tr>
+</table></div>
+
+<div class="cs-card"><h4>Golden rules</h4><table>
+<tr><td>1</td><td>Explore → Plan → Code → Verify → Commit</td></tr>
+<tr><td>2</td><td>Give it a way to verify (tests, screenshots)</td></tr>
+<tr><td>3</td><td>/clear between unrelated tasks</td></tr>
+<tr><td>4</td><td>Specific prompts: context, goal, constraints</td></tr>
+<tr><td>5</td><td>Short, precise CLAUDE.md; iterate on it</td></tr>
+<tr><td>6</td><td>Hooks for musts, CLAUDE.md for shoulds</td></tr>
+<tr><td>7</td><td>Subagents for noisy or independent work</td></tr>
+<tr><td>8</td><td>Review diffs; commit small; never bypass on your laptop</td></tr>
+</table></div>
+</div>
+
+<div class="cs-grid">
+<div class="cs-card"><h4>Subagent file</h4><table>
+<tr><td><code>name:</code></td><td>kebab-case id</td></tr>
+<tr><td><code>description:</code></td><td>WHEN to use it (drives auto-delegation)</td></tr>
+<tr><td><code>tools:</code></td><td>Read, Grep, Bash… (omit = inherit all)</td></tr>
+<tr><td><code>model:</code></td><td>opus · sonnet · haiku · inherit</td></tr>
+<tr><td>body</td><td>its system prompt</td></tr>
+</table></div>
+<div class="cs-card"><h4>Agent SDK (Python)</h4><table>
+<tr><td><code>pip install claude-agent-sdk</code></td><td>install</td></tr>
+<tr><td><code>query(prompt, options)</code></td><td>one-shot async stream</td></tr>
+<tr><td><code>ClaudeSDKClient</code></td><td>multi-turn sessions</td></tr>
+<tr><td><code>ClaudeAgentOptions(...)</code></td><td>tools, mode, cwd, prompt</td></tr>
+<tr><td><code>@tool</code> + <code>create_sdk_mcp_server</code></td><td>custom in-process tools</td></tr>
+</table></div>
+</div>
+</section>
+
+<section id="overview">
+<h2><span class="num">Section 12</span>One-page overview and learning path</h2>
+<p class="sub">The whole tutorial on one canvas. The editable Excalidraw file and PNG are included in the package.</p>
+<div class="fig"><img src="../images/overview_onepage.png"><div class="cap">Figure 10 · One-page overview (claude_code_overview.excalidraw / .png)</div></div>
+<div class="fig"><img src="../images/08_learning_path.png"><div class="cap">Figure 11 · Suggested order of learning</div></div>
+</section>
+
+<section id="faq">
+<h2><span class="num">Section 13</span>Troubleshooting and FAQ</h2>
+<p class="sub">The questions every learner asks in week one.</p>
+<div class="qa"><div class="q">It keeps ignoring my CLAUDE.md rule.</div><div class="a"><p>Make it shorter and more specific, add "IMPORTANT:" to critical lines, and if it is truly mandatory, enforce it with a hook instead.</p></div></div>
+<div class="qa"><div class="q">Answers got worse after a long session.</div><div class="a"><p>Context is crowded. <code>/compact</code> with a focus, or <code>/clear</code> and restate the goal. Use subagents for big searches.</p></div></div>
+<div class="qa"><div class="q">Too many permission prompts.</div><div class="a"><p>Choose "Yes, don't ask again" for safe commands, or add allow rules to <code>.claude/settings.json</code>. Use acceptEdits mode for trusted refactors.</p></div></div>
+<div class="qa"><div class="q">It made a change I didn't want.</div><div class="a"><p>Esc Esc / <code>/rewind</code> to restore, or <code>git checkout</code>/<code>git restore</code>. Next time, use plan mode first.</p></div></div>
+<div class="qa"><div class="q">Is my code used for training?</div><div class="a"><p>It depends on your plan and settings; commercial (Team/Enterprise/API) terms differ from consumer plans. Check your account's privacy settings and your company's agreement.</p></div></div>
+<div class="qa"><div class="q">Which model should I use?</div><div class="a"><p>The most capable model (Opus) for planning, hard debugging and architecture; Sonnet for most coding; Haiku for quick, cheap tasks and subagents that just search.</p></div></div>
+<div class="qa"><div class="q">MCP server won't connect.</div><div class="a"><p>Run <code>/mcp</code> for status, <code>claude mcp list</code>, check the command runs on its own in your shell, and start with <code>claude --debug</code> for logs.</p></div></div>
+<div class="qa"><div class="q">How do I keep it from touching production?</div><div class="a"><p>Never give it prod credentials. Deny rules for deploy commands, a PreToolUse hook as a second layer, and run CI agents in isolated runners.</p></div></div>
+<div class="note tip"><span class="k">Keep learning</span><p>Official docs: docs.claude.com/en/docs/claude-code · Companion files in this package: <code>claude_code_tutorial.ipynb</code>, <code>claude_code_tutorial.py</code>, <code>claude_code_overview.excalidraw</code>.</p></div>
+</section>
